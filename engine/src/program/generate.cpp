@@ -15334,10 +15334,19 @@ int main(int argc, char** argv) {
             // estimate must stay uncapped: it counts the retained buffers'
             // capacity and directories, and put() charges that same true size -
             // a capped figure would under-evict and overfill the budget.
+            // A conversation larger than the whole RAM budget can never be parked in RAM; with the SSD tier on it goes straight
+            // there instead of being dropped (a long agent conversation is 1-3 GB at --kv int8, more than a small RAM budget):
+            // captured, then handed to the background writer, which holds it in RAM only until it is written.  The physical-RAM
+            // gate below still decides whether the capture fits beside the floor.
+            bool straight_to_ssd = false;
             if (!conversations.make_room(estimate, held)) {
-                std::fprintf(stderr, "strata serve: conversation cache: skip parking (snapshot %zu MiB exceeds available budget)\n",
-                             estimate >> 20);
-                return true;
+                if (spill_writer && n_st == 0 && estimate > conversations.budget() - std::min(held, conversations.budget())) {
+                    straight_to_ssd = true;
+                } else {
+                    std::fprintf(stderr, "strata serve: conversation cache: skip parking (snapshot %zu MiB exceeds available budget)\n",
+                                 estimate >> 20);
+                    return true;
+                }
             }
             const auto t0 = Clock::now();
             try {
@@ -15471,6 +15480,16 @@ int main(int argc, char** argv) {
                     return true;
                 }
                 const size_t snapshot_bytes = image.bytes();
+                if (straight_to_ssd) {
+                    const size_t n_ids = src.ids.size();
+                    const bool queued = spill_ready(image, "larger than the RAM budget");
+                    if (queued) spill_writer->push(std::move(image));
+                    std::fprintf(stderr, "strata serve: conversation cache: %s %zu tokens%s (%zu MiB: no room in the %zu MiB RAM budget beside "
+                                         "what it holds) in %.1f ms\n", queued ? "parked straight to the SSD tier" : "skipped", n_ids, src.what.c_str(),
+                                 snapshot_bytes >> 20, conversations.budget() >> 20,
+                                 std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
+                    return true;
+                }
                 const bool stored = conversations.put(std::move(image), held);
                 std::fprintf(stderr, "strata serve: conversation cache: %s %zu tokens%s in %.1f ms; parked=%zu bytes=%zu evictions=%zu snapshot_bytes=%zu reused_kv_bytes=%zu\n",
                              stored ? "parked" : "skipped", src.ids.size(), src.what.c_str(),

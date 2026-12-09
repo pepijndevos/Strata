@@ -646,5 +646,94 @@ class SharedArena(unittest.TestCase):
             self.assertFalse(f.exists())
 
 
+
+
+class LazyFake(FakeEngine):
+    """An engine that can be down by design (unloaded) and started again: an on-demand replica."""
+    def __init__(self, n=0, up=True, start_s=0.0, fail=False):
+        super().__init__(n)
+        self.up, self.unloaded, self.starting = up, not up, False
+        self.start_s, self.fail, self.starts, self.unloads = start_s, fail, 0, 0
+
+    def restart(self, tries=3):
+        self.starts += 1
+        time.sleep(self.start_s)
+        if self.fail:
+            raise RuntimeError("no room on the card")
+        self.up, self.unloaded = True, False
+
+    def unload(self):
+        self.unloads += 1
+        self.up, self.unloaded = False, True
+
+
+class OnDemand(unittest.TestCase):
+    def _run(self, e, ids, out=None):
+        for t in e.generate(ids, 1, {}, None):
+            if out is not None:
+                out.append(t)
+
+    def test_flags(self):
+        from serve.replicas import on_demand_flags
+        cfg = {"replicas": [{"gpus": [0]}, {"gpus": [0], "backend": "hip", "on_demand": True}]}
+        self.assertEqual(on_demand_flags(cfg, 2), [False, True])
+        self.assertEqual(on_demand_flags({"gpu": [0, 1], "replicas": 2}, 2), [False, False])
+        with self.assertRaises(ReplicaConfigError):
+            on_demand_flags({"replicas": [{"gpus": [0], "on_demand": True}, {"gpus": [1]}]}, 2)
+
+    def test_standby_while_the_first_has_room(self):
+        a, b = LazyFake(), LazyFake(up=False)
+        e = ReplicaEngine([a, b], on_demand=[False, True])
+        self.assertEqual(e.route([1] * 100), 0)
+        self.assertEqual(b.starts, 0)
+
+    def test_busy_first_starts_the_second_once(self):
+        a, b = LazyFake(), LazyFake(up=False, start_s=0.2)
+        e = ReplicaEngine([a, b], on_demand=[False, True])
+        e.inflight[0] = 1                                    # replica 0 is answering another conversation
+        outs = [[], []]
+        ts = [threading.Thread(target=self._run, args=(e, [i] * 100, outs[i])) for i in range(2)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        self.assertEqual(b.starts, 1)                        # the second request waited for the same start
+        self.assertTrue(b.alive())
+        self.assertEqual(outs, [[7], [7]])
+        self.assertEqual(e.inflight, [1, 0])
+
+    def test_restart_leaves_on_demand_down(self):
+        a, b = LazyFake(up=False), LazyFake(up=False)
+        e = ReplicaEngine([a, b], on_demand=[False, True])
+        e.restart()
+        self.assertEqual((a.starts, b.starts), (1, 0))
+
+    def test_failed_start_is_said_and_retried_later(self):
+        from serve.server import EngineDied
+        a, b = LazyFake(), LazyFake(up=False, fail=True)
+        e = ReplicaEngine([a, b], on_demand=[False, True])
+        e.inflight[0] = 1
+        with self.assertRaises(EngineDied):
+            self._run(e, [1] * 100)
+        self.assertEqual(e.inflight, [1, 0])
+        self.assertTrue(e._standby(1))                       # down by design again: the next busy moment tries
+        b.fail = False
+        self._run(e, [1] * 100)
+        self.assertEqual(b.starts, 2)
+
+    def test_idle_stop(self):
+        a, b = LazyFake(), LazyFake()
+        e = ReplicaEngine([a, b], on_demand=[False, True], idle_s=600)
+        now = time.monotonic()
+        self.assertEqual(e.stop_idle(now + 10), [])
+        e.inflight[1] = 1
+        self.assertEqual(e.stop_idle(now + 700), [])         # a request is running there
+        e.inflight[1] = 0
+        self.assertEqual(e.stop_idle(now + 700), [1])
+        self.assertEqual((a.unloads, b.unloads), (0, 1))
+        self.assertTrue(e._standby(1))
+        self.assertEqual(e.replica_view()[1]["on_demand"], True)
+
+
 if __name__ == "__main__":
     unittest.main()

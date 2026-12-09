@@ -9551,6 +9551,15 @@ def start_replicas(cfg: dict, groups: list[list[int]], exe: str, effort_end: lis
           flush=True)
     engines: list = [None] * n
     errors: list = []
+    try:
+        on_demand = rp.on_demand_flags(cfg, n)
+    except rp.ReplicaConfigError as e:
+        raise SystemExit(f"[strata] config: {e}")
+    idle_s = float(cfg.get("replica_idle_s", 600) if any(on_demand) else 0)
+    if any(on_demand):
+        print(f"[strata] replica(s) {', '.join(str(i) for i in range(n) if on_demand[i])} start on demand (when the others "
+              f"are busy) and stop after {idle_s:.0f} s without requests" if idle_s else
+              f"[strata] replica(s) {', '.join(str(i) for i in range(n) if on_demand[i])} start on demand", flush=True)
     arena, arena_note = rp.shared_arena_plan(cfg, n)         # opt-in: one copy of the experts in RAM for all replicas
     if arena_note:
         print(f"[strata] {arena_note}", flush=True)
@@ -9564,7 +9573,7 @@ def start_replicas(cfg: dict, groups: list[list[int]], exe: str, effort_end: lis
             rexe = rc["exe"] if os.path.isabs(rc["exe"]) else os.path.abspath(os.path.join(rc.get("cwd") or ".", rc["exe"]))
         try:
             engines[i] = StrataEngine(rexe, engine_args(rc, rexe) + effort_end, cwd=rc.get("cwd"), log=rc.get("log"),
-                                      env=child_env(rc, offline=offline), lazy=lazy, cpus=cpus[i] if cpus else None,
+                                      env=child_env(rc, offline=offline), lazy=lazy or on_demand[i], cpus=cpus[i] if cpus else None,
                                       retry_args=mtp_retry_args(rc, rexe, effort_end), retry_vram_args=nodraft_retry_args(rc, rexe, effort_end),
                                       inkling=inkling_kind.is_inkling(rc))
         except BaseException as e:        # noqa: BLE001
@@ -9605,7 +9614,7 @@ def start_replicas(cfg: dict, groups: list[list[int]], exe: str, effort_end: lis
             return start_replicas({**cfg, "replica_shared_arena": False}, groups, exe, effort_end, lazy, offline=offline)
         raise SystemExit(f"[strata] replica {i} did not start: {e}")
     load = int(cfg.get("replica_load_tokens") or rp.LOAD_TOKENS)
-    eng = rp.ReplicaEngine(engines, load_tokens=load)
+    eng = rp.ReplicaEngine(engines, load_tokens=load, on_demand=on_demand, idle_s=idle_s)
     if arena:
         eng.__dict__["arena_file"] = arena
         import atexit
