@@ -15687,6 +15687,15 @@ int main(int argc, char** argv) {
         aa.adapt_overlap = adapt_overlap();
         aa.fetch = adapt_fetch();   // #5814
         o.adapt_async_self = strata::core::adapt_async_self_decides(aa);
+        // the resident RAM mode: the asynchronous tier by default (adapt_async_default.hpp, adapt_async_resident_default);
+        // the checks below and the exchange reservation still turn it off where it cannot run, with their reason
+        const bool resident_mode = o.resident_cpu_experts && o.mmap_experts && srcp != &arena_src;
+        if (!(kWinHip && kHipBuild) && strata::core::adapt_async_resident_default(aa, resident_mode)) {   // never on Windows + AMD (#win-hip)
+            o.adapt_async = 1;
+            std::fprintf(stderr, "strata generate: the resident RAM mode: the asynchronous adaptive tier is on by default (its "
+                                 "swaps copy the evicted experts back to RAM; --adapt-async 0 or STRATA_ADAPT_ASYNC=0: the "
+                                 "blocking tier)\n");
+        }
     }
     if (o.adapt_async) {
         static const bool pl_async = [] {
