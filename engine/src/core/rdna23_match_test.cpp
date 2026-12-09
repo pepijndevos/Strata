@@ -56,6 +56,17 @@ int main() {
     CHECK(rdna23_match_props(navi31("AMD Radeon RX 7900 GRE", 0x744c, 84, 20)) == Rdna23Card::None);   // by name, whatever the counts
     CHECK(rdna23_match_props(navi31("AMD Radeon", 0x744c, 84, 20)) == Rdna23Card::Rx7900Xt);
     CHECK(rdna23_match_props(navi31("AMD Radeon", 0x744c, 96, 24)) == Rdna23Card::None);       // the XTX's counts
+    // Navi 33, PCI 0x7480: the 16 GiB RX 7600 XT (the 8 GiB RX 7600 shares the ID and is refused by its memory)
+    Rdna23Props n33 = navi31("AMD Radeon RX 7600 XT", 0x7480, 32, 16);
+    n33.gcnArchName = "gfx1102";
+    CHECK(rdna23_match_props(n33) == Rdna23Card::Rx7600Xt);
+    n33.name = "AMD Radeon";
+    CHECK(rdna23_match_props(n33) == Rdna23Card::Rx7600Xt);
+    n33.totalGlobalMem = 8ull << 30;
+    CHECK(rdna23_match_props(n33) == Rdna23Card::None);
+    n33.totalGlobalMem = 16ull << 30;
+    n33.name = "AMD Radeon RX 7600";
+    CHECK(rdna23_match_props(n33) == Rdna23Card::None);
     // integrated, wave64, other arch: never
     Rdna23Props p = navi22("AMD Radeon RX 6700 XT", 0x73df);
     p.integrated = 1;

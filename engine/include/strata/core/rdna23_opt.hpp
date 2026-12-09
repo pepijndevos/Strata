@@ -24,6 +24,7 @@ enum class Rdna23Card : uint8_t {
     None = 0,
     Rx7900Xt = 1,
     Rx6700Xt = 2,
+    Rx7600Xt = 3,   // gfx1102 Navi 33, 16 GiB (agentic-perf: the gfx11 decode paths of the RX 7900 XT, measured on this card)
 };
 
 struct Rdna23Props {
@@ -95,6 +96,13 @@ inline Rdna23Card rdna23_match_props(const Rdna23Props& p) noexcept {
         if (name_ok || (rdna23_generic_name(p.name) && p.pci_device_id == 0x73dfu)) return Rdna23Card::Rx6700Xt;
     }
 
+    if (arch_eq(p.gcnArchName, "gfx1102") &&
+        (p.multiProcessorCount == 16 || p.multiProcessorCount == 32) &&
+        p.totalGlobalMem >= (14ull << 30) && p.totalGlobalMem <= (17ull << 30)) {
+        const bool name_ok = p.name != nullptr && std::strstr(p.name, "7600 XT") != nullptr;
+        if (name_ok || (rdna23_generic_name(p.name) && p.pci_device_id == 0x7480u)) return Rdna23Card::Rx7600Xt;
+    }
+
     return Rdna23Card::None;
 }
 
@@ -102,6 +110,7 @@ inline const char* rdna23_card_name(Rdna23Card c) noexcept {
     switch (c) {
         case Rdna23Card::Rx7900Xt: return "AMD Radeon RX 7900 XT (gfx1100)";
         case Rdna23Card::Rx6700Xt: return "AMD Radeon RX 6700 XT (gfx1031)";
+        case Rdna23Card::Rx7600Xt: return "AMD Radeon RX 7600 XT (gfx1102)";
         default: return "unsupported";
     }
 }
@@ -174,7 +183,7 @@ inline Rdna23Card rdna23_device_card(int dev) noexcept {
         std::fprintf(stderr,
                      "strata rdna23: STRATA_RDNA23=1 refused on device %d "
                      "(name='%s' arch='%s' warp=%d mp=%d vram=%.2f GiB int=%d pci=0x%04x); "
-                     "only RX 7900 XT (gfx1100) and RX 6700 XT (gfx1031) are supported\n",
+                     "only RX 7900 XT (gfx1100), RX 7600 XT (gfx1102) and RX 6700 XT (gfx1031) are supported\n",
                      dev, p.name, p.gcnArchName, p.warpSize, p.multiProcessorCount,
                      (double) p.totalGlobalMem / (double) (1ull << 30), p.integrated, (unsigned) rp.pci_device_id);
     }
@@ -202,6 +211,7 @@ inline bool rdna23_active_for(int dev) noexcept {
 inline bool rdna23_active() noexcept { return rdna23_active_card() != Rdna23Card::None; }
 inline bool rdna23_rx7900xt() noexcept { return rdna23_active_card() == Rdna23Card::Rx7900Xt; }
 inline bool rdna23_rx6700xt() noexcept { return rdna23_active_card() == Rdna23Card::Rx6700Xt; }
+inline bool rdna23_rx7600xt() noexcept { return rdna23_active_card() == Rdna23Card::Rx7600Xt; }
 
 inline void rdna23_warn_non_amd(int) noexcept {}
 
@@ -223,6 +233,7 @@ inline bool rdna23_active_for(int) noexcept { return false; }
 inline bool rdna23_active() noexcept { return false; }
 inline bool rdna23_rx7900xt() noexcept { return false; }
 inline bool rdna23_rx6700xt() noexcept { return false; }
+inline bool rdna23_rx7600xt() noexcept { return false; }
 
 inline void rdna23_warn_non_amd(int dev) noexcept { (void) rdna23_device_card(dev); }
 

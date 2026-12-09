@@ -5162,6 +5162,9 @@ int main(int argc, char** argv) {
                     set_rdna23_env("STRATA_GR_RDNA", "1", rdna23_user_env.gr_rdna);
                     set_rdna23_env("STRATA_HC_REQ8", "1", rdna23_user_env.hc_req8);
                 }
+            } else if (card == strata::core::Rdna23Card::Rx7600Xt) {
+                // gfx1102 (agentic-perf): the RX 7900 XT's exact set above; its lossy prompt kernels are left out (not measured faster here)
+                set_rdna23_env("STRATA_HC_UPMIX", "1", rdna23_user_env.hc_upmix);
             } else if (card == strata::core::Rdna23Card::Rx7900Xt) {
                 set_rdna23_env("STRATA_HC_UPMIX", "1", rdna23_user_env.hc_upmix);
                 if (!strata::core::rdna23_exact()) {
