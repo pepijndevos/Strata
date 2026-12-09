@@ -35,6 +35,14 @@ takes the read over); the server closes the memfd (or unlinks the file) when it 
 keeps its pages, the kernel frees them with the last mapping - and a /dev/shm file whose server is gone is removed at
 the next start.  See shared_arena_plan.
 
+On demand.  A replica entry with "on_demand": true is not started with the server: it starts when a request comes
+while every running replica is busy (the request that starts it waits for it, ~15 s), and it stops again after
+"replica_idle_s" seconds without a request (default 600; 0 = never).  The order of the entries is the order of
+preference: put the fastest card first and mark the others on demand, so one conversation at a time runs on one card
+and RAM, and a second one at the same time gets the next card.  A conversation keeps going back to its replica while
+both run (the routing above).  Example: "replicas": [{"gpus": [0]}, {"gpus": [0], "backend": "hip",
+"exe": "build-hip/strata", "on_demand": true}], "replica_idle_s": 600.
+
 CPU cores.  On Linux the replicas get disjoint physical cores (serve/cpu_affinity.py, from PR #1436 by agorevski), so
 the host threads of the engines (the expert workers) do not compete.  "replica_cpus": false turns it off.
 """
@@ -285,6 +293,16 @@ def replica_cfg(cfg: dict, i: int, gpus: list[int]) -> dict:
     return c
 
 
+def on_demand_flags(cfg: dict, n: int) -> list[bool]:
+    """Which replicas start on demand (their entry's "on_demand": true).  Replica 0 never does: something must serve."""
+    spec = cfg.get("replicas")
+    flags = [bool(isinstance(spec, list) and i < len(spec) and isinstance(spec[i], dict) and spec[i].get("on_demand"))
+             for i in range(n)]
+    if flags and flags[0]:
+        raise ReplicaConfigError('replica 0 cannot be "on_demand": the first entry is the one that always runs')
+    return flags
+
+
 def cpu_sets(n: int, enabled: bool = True):
     """n disjoint sets of CPUs (whole physical cores, SMT siblings together), or None (off, not Linux, or the topology
     cannot be read: the engines then share the cores as they would without replicas)."""
@@ -355,10 +373,16 @@ class ReplicaEngine:
     NOT_HERE = {"session_file", "vram", "ctl", "slot_cv"}       # not offered: one conversation file / VRAM resize / control line
     PROPAGATE = {"silence_s", "gpu_busy"}
 
-    def __init__(self, engines: list, load_tokens: int = LOAD_TOKENS):
+    def __init__(self, engines: list, load_tokens: int = LOAD_TOKENS, on_demand: list[bool] | None = None,
+                 idle_s: float = 0.0):
         if len(engines) < 2:
             raise ValueError("ReplicaEngine needs two or more engines")
         d = self.__dict__
+        d["on_demand"] = list(on_demand) if on_demand else [False] * len(engines)
+        d["idle_s"] = float(idle_s or 0)
+        d["last_used"] = [time.monotonic()] * len(engines)
+        d["start_evt"] = {}                                     # replica -> Event, while an on-demand start runs
+        d["start_err"] = {}                                     # replica -> why its last on-demand start failed
         d["engines"] = list(engines)
         d["router"] = Router(len(engines))
         d["load_tokens"] = load_tokens
@@ -372,6 +396,8 @@ class ReplicaEngine:
         d["gen_seen"] = [getattr(e, "gen", 0) for e in engines]
         d["prefill_ewma"] = [None] * len(engines)
         d["decode_ewma"] = [None] * len(engines)
+        if d["idle_s"] > 0 and any(d["on_demand"]):
+            threading.Thread(target=self._idle_loop, daemon=True, name="replica-idle").start()
 
     # ---- attribute plumbing
     @property
@@ -505,11 +531,13 @@ class ReplicaEngine:
     def replica_view(self) -> list[dict]:
         """For /metrics: each replica's state, requests running, and requests routed to it so far."""
         return [{"replica": k, "alive": e.alive(), "running": self.inflight[k], "routed": self.routed[k],
-                 "batch": int(getattr(e, "batch", 0) or 0)} for k, e in enumerate(self.engines)]
+                 "batch": int(getattr(e, "batch", 0) or 0), "on_demand": self.on_demand[k],
+                 "starting": k in self.start_evt} for k, e in enumerate(self.engines)]
 
     # ---- life cycle
     def restart(self, tries: int = 3):
-        dead = [k for k, e in enumerate(self.engines) if not e.alive()]
+        # the on-demand replicas stay down: a request that finds the others busy starts them (route)
+        dead = [k for k, e in enumerate(self.engines) if not e.alive() and not self.on_demand[k]]
         errors: dict[int, BaseException] = {}
 
         def one(k):
@@ -551,6 +579,12 @@ class ReplicaEngine:
         got = self.router.matched(ids)
         with self.lock:
             alive = [k for k, e in enumerate(self.engines) if e.alive()]
+            k = self._on_demand_pick(alive)
+            if k is not None:
+                self.inflight[k] += 1
+                self.routed[k] += 1
+                self.last_used[k] = time.monotonic()
+                return k
             if not alive:
                 return -1
             caps = {k: max(1, int(getattr(self.engines[k], "batch", 0) or 0)) for k in alive}
@@ -578,9 +612,103 @@ class ReplicaEngine:
                     k = min(candidates, key=lambda k: (cost[k], self.inflight[k], self.routed[k]))
             self.inflight[k] += 1
             self.routed[k] += 1
+            self.last_used[k] = time.monotonic()
         if len(alive) < len(self.engines):
             self.heal()
         return k
+
+    # ---- on demand
+    def _cap(self, k: int) -> int:
+        return max(1, int(getattr(self.engines[k], "batch", 0) or 0))
+
+    def _standby(self, k: int) -> bool:
+        """An on-demand replica that is down by design (never started, or stopped when idle), not one being started."""
+        e = self.engines[k]
+        return (self.on_demand[k] and not e.alive() and k not in self.start_evt and getattr(e, "unloaded", False)
+                and not getattr(e, "starting", False))
+
+    def _on_demand_pick(self, alive: list[int]):
+        """Under self.lock: an on-demand replica for this request when every running replica is full - one already
+        being started that has room, else the first standby one (marked to be started by this request's thread).
+        None: the usual routing."""
+        if not any(self.on_demand):
+            return None
+        if alive and any(self.inflight[k] < self._cap(k) for k in alive):
+            return None                                     # a running replica has room: breadth first over what runs
+        for k, evt in self.start_evt.items():
+            if self.inflight[k] < self._cap(k):
+                return k
+        for k in range(len(self.engines)):
+            if self._standby(k):
+                self.start_evt[k] = threading.Event()
+                self.tl.start_k = k
+                return k
+        return None
+
+    def _start_on_demand(self, k: int, cancel) -> None:
+        """Start replica k for the request routed to it (this thread marked it in route), or wait for the thread that
+        does.  Raises EngineDied when it does not start; the routing then forgets it until the next try."""
+        from serve.server import EngineDied
+        evt = self.start_evt.get(k)
+        if evt is None:
+            return
+        if getattr(self.tl, "start_k", None) == k:
+            self.tl.start_k = None
+            t0 = time.monotonic()
+            print(f"[strata] replica {k}: every running replica is busy; starting it on demand", flush=True)
+            try:
+                self.engines[k].restart()
+                self.router.forget(k)
+                self.start_err.pop(k, None)
+                print(f"[strata] replica {k} is running (started on demand in {time.monotonic() - t0:.0f} s)", flush=True)
+            except BaseException as x:                        # noqa: BLE001
+                self.start_err[k] = str(x)
+                print(f"[strata] replica {k} did not start on demand: {x}", flush=True)
+                try:
+                    self.engines[k].unloaded = True           # standby again: a later busy moment tries once more
+                except AttributeError:
+                    pass
+            finally:
+                with self.lock:
+                    self.start_evt.pop(k, None)
+                    self.last_used[k] = time.monotonic()
+                evt.set()
+        else:
+            while not evt.wait(0.25):
+                if cancel is not None and cancel.is_set():
+                    return
+        if not self.engines[k].alive():
+            raise EngineDied(f"replica {k} did not start on demand: {self.start_err.get(k, 'unknown')}")
+
+    def _idle_loop(self) -> None:
+        while True:
+            time.sleep(max(1.0, min(30.0, self.idle_s / 4)))
+            try:
+                self.stop_idle()
+            except Exception as x:                            # noqa: BLE001 - tried again at the next turn
+                print(f"[strata] replica idle stop: {x}", flush=True)
+
+    def stop_idle(self, now: float | None = None) -> list[int]:
+        """Stop every on-demand replica that ran no request for idle_s seconds; the replicas stopped."""
+        now = time.monotonic() if now is None else now
+        stopped = []
+        for k, e in enumerate(self.engines):
+            if not self.on_demand[k] or not e.alive():
+                continue
+            with self.lock:
+                if self.inflight[k] or k in self.start_evt or now - self.last_used[k] < self.idle_s:
+                    continue
+                self.inflight[k] += 1                         # held: no request is routed here while it stops
+            try:
+                e.unload()
+                self.router.forget(k)
+                stopped.append(k)
+                print(f"[strata] replica {k} stopped after {self.idle_s:.0f} s without requests; "
+                      "the next busy moment starts it again", flush=True)
+            finally:
+                with self.lock:
+                    self.inflight[k] -= 1
+        return stopped
 
     def _observe_speed(self, k, figures, prompt_len, first_s, allow_cancel=False):
         """Record only this request's completed, sufficiently large prefill and decode figures."""
@@ -647,6 +775,17 @@ class ReplicaEngine:
         if k < 0:
             raise EngineDied("no replica is running; this request was not sent")
         e = self.engines[k]
+        if k in self.start_evt:                               # an on-demand replica: started (or waited for) first
+            try:
+                self._start_on_demand(k, cancel)
+            except BaseException:
+                with self.lock:
+                    self.inflight[k] -= 1
+                raise
+            if cancel is not None and cancel.is_set() and not e.alive():
+                with self.lock:
+                    self.inflight[k] -= 1
+                return
         self.tl.cur = e
         _ = self.last                                         # the caller's figures exist before this request (#2892)
         produced: list[int] = []
@@ -720,6 +859,7 @@ class ReplicaEngine:
                         self.run_locks[k].release()
                     with self.lock:
                         self.inflight[k] -= 1
+                        self.last_used[k] = time.monotonic()
                     if nonfinite:                       # #879: the engine dropped every cached conversation
                         self.router.forget(k)
                     elif produced:
