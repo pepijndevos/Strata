@@ -5165,6 +5165,17 @@ int main(int argc, char** argv) {
             } else if (card == strata::core::Rdna23Card::Rx7600Xt) {
                 // gfx1102 (agentic-perf): the RX 7900 XT's exact set above; its lossy prompt kernels are left out (not measured faster here)
                 set_rdna23_env("STRATA_HC_UPMIX", "1", rdna23_user_env.hc_upmix);
+                // and the CUDA sm_86 table's bitwise decode switches (nv_defaults.cpp): on an RX 7600 XT (Qwen4-35B-A3B IQ3_XXS, --spec 3,
+                // 8K coding context, greedy, 3 runs against 3 in one session) 28.5-29.0 against 30.2-30.3 ms per verify window, most of it
+                // STRATA_SIDE_MIXER=2 taking the GDN gate and the QSA queries off the main stream.  The RX 6700 XT's set measured slower
+                // here (36 ms) and is not taken.  A switch you set is kept.
+                static const char* const kRx7600XtDecode[][2] = {
+                    {"STRATA_ADAPT_LAG", "2"},       {"STRATA_CPU_IQ_ALL_EXACT1", "1"}, {"STRATA_SIDE_MIXER", "2"},
+                    {"STRATA_ATTN_DAILY", "1"},      {"STRATA_GR_UP75", "1"},           {"STRATA_GU_SWIGLU", "1"},
+                    {"STRATA_QSA_ROWS", "1"},        {"STRATA_DEQUANT_SIDE", "1"},      {"STRATA_LFUSE", "1"},
+                    {"STRATA_PLE_COMPACT", "1"},     {"STRATA_PLE_COPY_STREAM", "1"},
+                };
+                for (const auto& kv : kRx7600XtDecode) set_default_env(kv[0], kv[1]);
             } else if (card == strata::core::Rdna23Card::Rx7900Xt) {
                 set_rdna23_env("STRATA_HC_UPMIX", "1", rdna23_user_env.hc_upmix);
                 if (!strata::core::rdna23_exact()) {
