@@ -175,6 +175,33 @@ std::vector<std::pair<std::string, std::string>> nv_default_env(int major, int m
         // (the engine turns it off, with a line, for a layer split, helper cards, --batch and the other cases of the DETAILS.md row).  STRATA_ADAPT_FETCH=0 is the way back.
         if (adapt_fetch_default_card(major, minor, main_vram_bytes)) t.push_back({"STRATA_ADAPT_FETCH", "2"});
         else if (main_vram_bytes > kAdaptFetchMaxVramBytes) t.push_back({"STRATA_VERIFY_DEVICE_HITS", "1"});
+    } else if (mj == 7 && mn == 5) {
+        // Turing (sm_75: Quadro RTX 5000 / RTX 2080 Ti class), agentic-perf 2026-12-09: the sm_86 table's bitwise switches, which
+        // had never been measured on Turing.  Quadro RTX 5000 (PCIe 3.0 x4), Qwen4-35B-A3B GSQ-RCO-IQ3_XXS, q4_lite, int8 KV 256K,
+        // --spec 3, an 8K-token coding context, greedy: about +17% decode (bench-sampled/strata-agent/HANDOFF.md has the runs).
+        // Bit-exact: in the deterministic mode (--adapt-swaps 0 --pcie-frac 0, fixed --expert-cache) 5 of 5 greedy answers are
+        // byte-identical to the answers without the table, checked in four groups.  STRATA_QFUSE is NOT taken: it was the one switch
+        // of the sm_86 q4_lite set that changed the text here (0 of 5 identical; teacher-forced KL 0.004 against the table off,
+        // within the 0.006 that STRATA_BF16_TC=0/1 moves it) and gave no decode on its own.  STRATA_EXP_MODE=8 is most of the gain.
+        // STRATA_SM75_TABLE=0 (or STRATA_DEFAULTS=026) leaves the table out; a switch you set is kept.
+        if (off("STRATA_SM75_TABLE") || defaults026) return t;
+        t = {
+            {"STRATA_ADAPT_LAG", "2"},
+            {"STRATA_CPU_IQ_ALL_EXACT1", "1"},
+            {"STRATA_SIDE_MIXER", "2"},
+            {"STRATA_ATTN_DAILY", "1"},
+            {"STRATA_GR_UP75", "1"},
+            {"STRATA_GU_SWIGLU", "1"},
+            {"STRATA_QSA_ROWS", "1"},
+            {"STRATA_B6_MMVQ_ROWS", "1"},
+            {"STRATA_DEQUANT_SIDE", "1"},
+            {"STRATA_LFUSE", "1"},
+            {"STRATA_PLE_COMPACT", "1"},
+            {"STRATA_PLE_COPY_STREAM", "1"},
+            {"STRATA_HC_UPMIX", "1"},
+            {"STRATA_Q80_ROWS1", "1"},
+            {"STRATA_EXP_MODE", "8"},
+        };
     } else if (mj == 7 && (mn == 0 || mn == 2)) {
         // Volta (Tesla V100 / Titan V / Quadro GV100, sm_70): 21 validated bit-exact switches measured on locked-clock
         // dual V100-SXM2-16GB (200 W / 1020 MHz and 300 W / 1530 MHz SM / 877 MHz MEM; identical sha and needle checks).
@@ -287,11 +314,12 @@ std::vector<std::string> apply_nv_defaults(int major, int minor, uint64_t main_v
         // paths they replace (24 of 24 greedy answers were identical on the Spark; no KL run), so the line does not say "exact".
         const bool sm120 = mj == 12 && mn == 0;
         const bool sm70 = mj == 7 && (mn == 0 || mn == 2);
+        const bool sm75 = mj == 7 && mn == 5;
         // ADAPT_FETCH (a card of 16 GiB or less) is not bit-exact either: the line then says so and names its own way back
         std::fprintf(stderr, "strata: %s: %zu %sspeed switches on by default (%s=0 turns them off%s; a switch you set is kept%s): ",
-                     sm86 ? "sm_86 (Ampere)" : sm89 ? "sm_89 (Ada)" : sm121 ? "sm_121 (GB10)" : sm120 ? "sm_120 (Blackwell)" : sm70 ? "sm_70 (Volta)" : "sm_60 (Pascal)", set.size(), sm121 || fetch_set ? "" : "exact ",
-                     sm86 ? "STRATA_SM86_PERF" : sm89 ? "STRATA_SM89_PERF" : sm121 ? "STRATA_SM121_PERF" : sm120 ? "STRATA_SM120_PERF" : sm70 ? "STRATA_SM70_PERF" : "STRATA_SM60_PERF",
-                     sm89 || sm121 || sm120 || sm70 ? ", as does STRATA_DEFAULTS=026" : "",
+                     sm86 ? "sm_86 (Ampere)" : sm89 ? "sm_89 (Ada)" : sm121 ? "sm_121 (GB10)" : sm120 ? "sm_120 (Blackwell)" : sm70 ? "sm_70 (Volta)" : sm75 ? "sm_75 (Turing)" : "sm_60 (Pascal)", set.size(), sm121 || fetch_set ? "" : "exact ",
+                     sm86 ? "STRATA_SM86_PERF" : sm89 ? "STRATA_SM89_PERF" : sm121 ? "STRATA_SM121_PERF" : sm120 ? "STRATA_SM120_PERF" : sm70 ? "STRATA_SM70_PERF" : sm75 ? "STRATA_SM75_TABLE" : "STRATA_SM60_PERF",
+                     sm89 || sm121 || sm120 || sm70 || sm75 ? ", as does STRATA_DEFAULTS=026" : "",
                      fetch_set ? "; ADAPT_FETCH is on because this card has 16 GiB of memory or less, it does not give bit-for-bit the same text, STRATA_ADAPT_FETCH=0 turns it off" : "");
         for (size_t i = 0; i < set.size(); ++i) std::fprintf(stderr, "%s%s", i ? " " : "", set[i].c_str() + 7);
         std::fprintf(stderr, "\n");

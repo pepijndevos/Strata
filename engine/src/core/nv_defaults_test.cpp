@@ -228,7 +228,12 @@ int main() {
     CHECK(strata::cc_of(12, 0, true) == 120);
     // sm_100 and the older cards get nothing from this file; the sm_86 / sm_60 tables are unchanged by the flag
     CHECK(nv_default_env(10, 0, false).empty());
-    CHECK(nv_default_env(7, 5, false).empty());
+    {   // sm_75 (agentic-perf): the sm_86 table's bitwise decode switches; STRATA_DEFAULTS=026 leaves them out
+        const auto t75 = nv_default_env(7, 5, false);
+        CHECK(!t75.empty() && find(t75, "STRATA_EXP_MODE") && *find(t75, "STRATA_EXP_MODE") == "8");
+        CHECK(!find(t75, "STRATA_ADAPT_FETCH") && !find(t75, "STRATA_PF_FUSED_KQ") && !find(t75, "STRATA_QFUSE"));   // QFUSE: not exact on sm_75
+        CHECK(nv_default_env(7, 5, true).empty());
+    }
     {
         const auto a = nv_default_env(8, 6, false), b = nv_default_env(8, 6, true);
         CHECK(!a.empty() && a == b);               // STRATA_DEFAULTS=026 does not touch the 2026-10 sm_86 table
