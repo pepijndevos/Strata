@@ -49,6 +49,21 @@ class Config(unittest.TestCase):
         self.assertEqual(cfg["args"], ["--x"])                       # the original is untouched
         self.assertEqual(replica_cfg({"gpu": [0, 1], "args": []}, 0, [3])["gpu"], 3)
 
+    def test_a_replica_on_another_backend(self):
+        # an NVIDIA and an AMD card in one PC: CUDA card 0 and HIP card 0 are two cards, each replica runs its own build
+        cfg = {"gpu": [0], "exe": "build-cuda/strata", "args": ["--x"], "env": {"CUDA_VISIBLE_DEVICES": "0", "A": "1"},
+               "replicas": [{"gpus": [0]}, {"gpus": [0], "backend": "hip", "exe": "build-hip/strata", "env": {"B": "2"}}]}
+        self.assertEqual(gpu_groups(cfg), [[0], [0]])
+        a, b = replica_cfg(cfg, 0, [0]), replica_cfg(cfg, 1, [0])
+        self.assertEqual((a["exe"], b["exe"]), ("build-cuda/strata", "build-hip/strata"))
+        self.assertNotIn("backend", a)
+        self.assertEqual(b["backend"], "hip")
+        self.assertEqual(a["env"], {"CUDA_VISIBLE_DEVICES": "0", "A": "1"})
+        self.assertEqual(b["env"], {"A": "1", "B": "2"})            # the config's CUDA card choice is not the HIP engine's
+        self.assertEqual(cfg["env"], {"CUDA_VISIBLE_DEVICES": "0", "A": "1"})   # the original is untouched
+        with self.assertRaises(ReplicaConfigError):                 # the same backend twice on one card is still refused
+            gpu_groups({"replicas": [{"gpus": [0], "backend": "hip"}, {"gpus": [0], "backend": "hip"}]})
+
     def test_cpu_sets_off(self):
         self.assertIsNone(cpu_sets(2, enabled=False))
         self.assertIsNone(cpu_sets(1))

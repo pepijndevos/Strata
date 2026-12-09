@@ -9559,10 +9559,13 @@ def start_replicas(cfg: dict, groups: list[list[int]], exe: str, effort_end: lis
         rc = rp.replica_cfg(cfg, i, groups[i])
         if arena:
             rc["args"] = list(rc["args"]) + ["--shared-expert-arena", arena]
+        rexe = exe                         # a replica entry's own "exe" (another backend's build), relative to the config's cwd
+        if rc.get("exe") != cfg.get("exe"):
+            rexe = rc["exe"] if os.path.isabs(rc["exe"]) else os.path.abspath(os.path.join(rc.get("cwd") or ".", rc["exe"]))
         try:
-            engines[i] = StrataEngine(exe, engine_args(rc, exe) + effort_end, cwd=rc.get("cwd"), log=rc.get("log"),
+            engines[i] = StrataEngine(rexe, engine_args(rc, rexe) + effort_end, cwd=rc.get("cwd"), log=rc.get("log"),
                                       env=child_env(rc, offline=offline), lazy=lazy, cpus=cpus[i] if cpus else None,
-                                      retry_args=mtp_retry_args(rc, exe, effort_end), retry_vram_args=nodraft_retry_args(rc, exe, effort_end),
+                                      retry_args=mtp_retry_args(rc, rexe, effort_end), retry_vram_args=nodraft_retry_args(rc, rexe, effort_end),
                                       inkling=inkling_kind.is_inkling(rc))
         except BaseException as e:        # noqa: BLE001
             errors.append((i, e))
