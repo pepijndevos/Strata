@@ -9,6 +9,9 @@ Opt-in, in the run config:
 
     "replicas": 2                                     the "gpu" list cut into 2 equal groups ([0,1] and [2,3])
     "replicas": [{"gpus": [0, 1]}, {"gpus": [2, 3]}]  the groups named; an entry may add "env" and "args"
+    "replicas": [{"gpus": [0]}, {"gpus": [0], "backend": "hip", "exe": "build-hip/strata"}]
+                                                      a replica on another backend with its own engine build (an NVIDIA
+                                                      and an AMD card in one PC); its cards are numbered as its runtime does
 
 or `serve/server.py --replicas 2`.  Nothing changes without it.
 
@@ -79,7 +82,10 @@ def gpu_groups(cfg: dict) -> list[list[int]]:
         groups.append(_cards(g))
     if any(not g for g in groups):
         raise ReplicaConfigError('every replica needs its cards: {"gpus": [0, 1]}')
-    flat = [c for g in groups for c in g]
+    # a card is named per backend: a replica with its own "backend" ("hip" next to the config's CUDA) numbers its cards as
+    # its runtime does, so CUDA card 0 and HIP card 0 are two cards
+    backs = [(e.get("backend") if isinstance(e, dict) else None) or cfg.get("backend") or "" for e in spec]
+    flat = [(b, c) for b, g in zip(backs, groups) for c in g]
     if len(set(flat)) != len(flat):
         raise ReplicaConfigError(f"a card is in two replicas: {groups}")
     if len(groups) < 2:
@@ -265,6 +271,13 @@ def replica_cfg(cfg: dict, i: int, gpus: list[int]) -> dict:
     c["log"] = _suffixed(cfg.get("log"), i)
     if cfg.get("expert_profile_save"):
         c["expert_profile_save"] = _suffixed(cfg["expert_profile_save"], i)
+    if entry.get("exe"):                       # a replica on another backend: its own engine build (CUDA next to HIP)
+        c["exe"] = str(entry["exe"])
+    if entry.get("backend"):
+        c["backend"] = str(entry["backend"])
+        if c["backend"] == "hip":              # the config's CUDA settings are not this engine's
+            for k in ("CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER"):
+                (c.get("env") or {}).pop(k, None)
     if entry.get("env"):
         c["env"] = {**(c.get("env") or {}), **{str(k): str(v) for k, v in entry["env"].items()}}
     if entry.get("args"):
