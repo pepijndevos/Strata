@@ -60,6 +60,32 @@ inline bool adapt_async_self_decides(const AdaptAsyncAuto& a, const char** why_n
     return true;
 }
 
+/// The resident RAM mode (`--resident-budget-gib`, `--resident-experts`, the automatic RAM copy): the RAM copy holds only the
+/// experts the GPU cache does not, so every swap of the blocking tier is an exchange - the evicted expert is copied back
+/// to RAM (device to host) before the window may go on, and on a narrow link that wait is a large part of a window.
+/// Measured 2026-12-09 on an RTX 5000 (sm_75, PCIe 3.0 x4, Qwen4-35B-A3B IQ3_XXS, 3-turn sampled coding at 8K):
+/// --resident-budget-gib 4 decode 116.6 tok/s blocking, 133.2 with --adapt-async 1 (the expert arena, every expert in
+/// RAM: 131.8); on an RX 7600 XT 85.8 -> 90.8 (arena 93.3).  So in that mode the asynchronous tier is the default, on
+/// one GPU with nothing that excludes it.  `--adapt-async 0` / `STRATA_ADAPT_ASYNC=0` keep the blocking tier.
+/// Unlike the arena's measured choice this is a plain default: the blocking tier's exchanges cost a copy back the
+/// arena's swaps do not have, and the measurement's switch mid-session would have to hand staged exchanges over.
+inline bool adapt_async_resident_default(const AdaptAsyncAuto& a, bool resident, const char** why_not = nullptr) {
+    auto no = [&](const char* why) { if (why_not != nullptr) *why_not = why; return false; };
+    if (!resident) return no("not the resident RAM mode");
+    if (a.flag >= 0) return no("--adapt-async was given");
+    if (a.env == 0) return no("STRATA_ADAPT_ASYNC=0");
+    if (!a.serve) return no("it needs --serve");
+    if (!a.adaptive) return no("the adaptive tier is off");
+    if (a.multi_gpu) return no("a layer split");
+    if (a.pipeline_windows) return no("--pipeline-windows");
+    if (a.batch) return no("--batch slots");
+    if (a.peer) return no("--peer-device");
+    if (a.remote_opt) return no("--remote-expert-opt");
+    if (a.adapt_overlap) return no("STRATA_ADAPT_OVERLAP");
+    if (a.fetch > 0) return no("STRATA_ADAPT_FETCH");   // #5814, as above
+    return true;
+}
+
 /// The measure -> trial -> keep or go back decision.  Feed it one finished decode window at a time (wall ms of the window,
 /// ms of it the adaptive tier held it up, tokens it produced); it answers what to do before the next window.
 class AdaptAsyncSelf {
