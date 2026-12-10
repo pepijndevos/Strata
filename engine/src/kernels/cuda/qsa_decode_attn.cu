@@ -929,7 +929,9 @@ __device__ __forceinline__ float qsa_v3_dpp_max(float keep, float send) {
 #endif
 }
 
-__device__ __forceinline__ float reduce8_v3_gfx1030(const float (&part)[8], int lane) {
+// N is 8, or 16 in a discarded G > 8 branch (G is not a template parameter, so that branch is still type-checked)
+template <int N> __device__ __forceinline__ float reduce8_v3_gfx1030(const float (&part)[N], int lane) {
+    static_assert(N >= 8, "reduce8 needs 8 partial sums");
     float r4[4];
 #pragma unroll
     for (int i = 0; i < 4; ++i) {
@@ -948,7 +950,9 @@ __device__ __forceinline__ float reduce8_v3_gfx1030(const float (&part)[8], int 
     return qsa_v3_dpp_add<1>(r1, r1);
 }
 
-__device__ __forceinline__ float reduce12_v3_gfx1030(const float (&part)[16], int lane) {
+template <int N> __device__ __forceinline__ float reduce12_v3_gfx1030(const float (&part)[N], int lane) {
+    static_assert(N >= 16 || N == 8, "reduce12 reads 16 partial sums (N == 8 only in a discarded G <= 8 branch)");
+    if constexpr (N < 16) { (void) part; (void) lane; return 0.0f; } else {
     float r8[8];
 #pragma unroll
     for (int i = 0; i < 8; ++i) {
@@ -970,6 +974,7 @@ __device__ __forceinline__ float reduce12_v3_gfx1030(const float (&part)[16], in
     const bool hi2 = (lane & 2) != 0;
     const float r1 = qsa_v3_dpp_add<2>(hi2 ? r2[1] : r2[0], hi2 ? r2[0] : r2[1]);
     return qsa_v3_dpp_add<1>(r1, r1);
+    }
 }
 
 __device__ __forceinline__ float warp_sum_v3_gfx1030(float v) {
