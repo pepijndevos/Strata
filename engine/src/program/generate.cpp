@@ -6143,6 +6143,15 @@ int main(int argc, char** argv) {
                     std::fprintf(stderr, "strata generate: %s: %s\n", o.native_preset.c_str(), mismatch.c_str());
                     return 1;
                 }
+#ifdef STRATA_Q4_K16
+                // the k=16 build (cmake -DSTRATA_Q4_K16=ON): every kernel is compiled for 16 routed experts per token,
+                // so the model file's expert_used_count is replaced by the compiled one
+                if (K != strata::core::kCompiledGeometry.n_expert_used) {
+                    std::fprintf(stderr, "strata generate: STRATA_Q4_K16 build: %lld routed experts per token instead of the model file's %lld\n",
+                                 (long long) strata::core::kCompiledGeometry.n_expert_used, (long long) K);
+                    K = g.n_expert_used = strata::core::kCompiledGeometry.n_expert_used;
+                }
+#endif
                 const std::string p = std::string(strata::model_family_arch(g.family)) + ".";
                 if (const strata::MetaValue* v = model_gguf.get(p + "rope.freq_base")) gguf_rope_base = v->num();
                 if (const strata::MetaValue* v = model_gguf.get(p + "rope.scaling.type")) gguf_rope_type = v->s;

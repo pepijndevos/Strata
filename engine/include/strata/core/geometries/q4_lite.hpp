@@ -16,7 +16,13 @@ inline constexpr ModelGeometry kCompiledGeometry = [] {
     g.ssm_value_dim = g.ssm_state_size * g.ssm_v_heads;
     g.hc_lr = 256;
     g.n_expert = 256;
+#ifdef STRATA_Q4_K16
+    // -DSTRATA_Q4_K16=ON (opt-in, a separate build): 16 routed experts per token instead of the model's 8, plain
+    // renormalisation over the 16 selected (the generic router; no extra scale).  The model file's top-8 is replaced at load.
+    g.n_expert_used = 16;
+#else
     g.n_expert_used = 8;
+#endif
     g.n_ff = 512;
     g.n_ff_shexp = 512;
     // Qwen4-35B-A3B ships its single MTP layer inside the model file as blk.40 (nextn_predict_layers=1).

@@ -51,6 +51,15 @@ endif()
 if(NOT STRATA_GEOMETRY_FILE AND STRATA_GEOMETRY STREQUAL "q4_lite" AND (STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP))
   add_compile_definitions(STRATA_Q4_OPT=1)
 endif()
+# -DSTRATA_Q4_K16=ON: a q4_lite build that routes 16 experts per token instead of the model file's 8 (an experiment on top-k,
+# include/strata/core/geometries/q4_lite.hpp).  OFF by default: every build without it compiles the text it had.
+option(STRATA_Q4_K16 "q4_lite: compile the kernels for 16 routed experts per token (the model file's top-8 is replaced at load)" OFF)
+if(STRATA_Q4_K16 AND NOT STRATA_GEOMETRY_FILE AND STRATA_GEOMETRY STREQUAL "q4_lite")
+  add_compile_definitions(STRATA_Q4_K16=1)
+  message(STATUS "strata: q4_lite with 16 routed experts per token (STRATA_Q4_K16)")
+elseif(STRATA_Q4_K16)
+  message(STATUS "strata: STRATA_Q4_K16 ignored (it applies to -DSTRATA_GEOMETRY=q4_lite only)")
+endif()
 # Strix Halo (owner/gpu-strixhalo-q4): -DSTRATA_HALO_Q4_BUILD=ON lets q4_opt_enabled() ask the Strix Halo switch (include/strata/core/halo_q4.hpp) on a HIP q4_lite build
 # (STRATA_Q4_OPT itself is already defined for every HIP q4_lite build above).  OFF by default: every build without it compiles the text it had.  With it ON nothing
 # changes at run time either until STRATA_HALO_Q4=1 is set on a Strix Halo (gfx1151, 40 CUs, integrated); every other card refuses the switch, and the
