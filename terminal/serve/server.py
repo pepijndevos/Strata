@@ -6503,6 +6503,13 @@ class Service:
                 sampling = {**(sampling or {}), "loop_passes": 1}
         if getattr(self.engine, "q4s_engine", False) is True and isinstance(sampling, dict) and int(((getattr(self.engine, "info", None) or {}).get("loop_passes")) or 0) < 2:
             sampling = {k: v for k, v in sampling.items() if k not in ("loop_passes", "loop_cd_omega", "loop_cd_thinking")}     # an engine without a loaded Loop (or older than 2eea8b18f1) answers ERR to these keys
+        # think_temperature (opt-in, per request): the thinking is sampled at this temperature and the answer at the
+        # request's own `temperature`.  The pass ends where the thinking closes and the answer is the next pass on the
+        # same prefix, as after the thinking budget's wrap-up.  Absent (or no thinking): sampling is exactly as before.
+        answer_sampling = None
+        if thinking and isinstance(sampling, dict) and sampling.get("think_temperature") is not None:
+            answer_sampling = {k: v for k, v in sampling.items() if k != "think_temperature"}
+            sampling = {**answer_sampling, "temperature": float(sampling["think_temperature"])}
         # #123: read after the merge, so a budget shared through POST /settings is seen like the other keys
         # #6734: Inkling-2-Mini writes hidden thinking whatever the request asks for (even with its effort at "none"), so its budget
         # (the request's or the answer room's) applies to every request: the parser reports the hidden block (`reasoning_now`)
@@ -6714,6 +6721,12 @@ class Service:
                         yield "event", ev
                     pass_n = 0      # (the passes of this request sent so far)
                     while True:
+                        if (answer_sampling is not None and parser.state not in ("reasoning", "rcall")
+                                and not getattr(parser, "reasoning_now", False)):
+                            # think_temperature: the thinking is closed (by the model, a wrap-up or a close retry): the
+                            # answer's temperature from here on (a recovery's raised penalty stays)
+                            sampling = {**sampling, "temperature": answer_sampling.get("temperature")}
+                            answer_sampling = None
                         segment_before = getattr(self.engine, "last", None)
                         segments_before = len(segments)     # (#879: a pass sent again leaves no segment)
                         held = hold_end is not None and budget is not None
@@ -6736,6 +6749,7 @@ class Service:
                             else self.engine.generate(prompt, max_new - n, pass_sampling, cancel)
                         recover_prompt = None
                         seg, wrap, leaving = [], False, False   # this pass's tokens; the budget is reached; closed
+                        phase_end = False               # think_temperature: the thinking closed in this pass
                         nonfinite = False               # #879: the engine ended this pass on non-finite logits
                         opens = False                   # the thinking is over: write the forced call's opening
                         try:
@@ -6823,6 +6837,10 @@ class Service:
                                     elif parser.state == "content" and parser.clean and not detok.pending():
                                         opens = True
                                         break
+                                if (answer_sampling is not None and parser.state not in ("reasoning", "rcall")
+                                        and not getattr(parser, "reasoning_now", False)):
+                                    phase_end = True    # think_temperature: the thinking closed; the answer is a new pass
+                                    break
                         except EngineNonFinite:
                             nonfinite = True
                         except EngineDied as e:
@@ -6894,6 +6912,9 @@ class Service:
                             print(f"[strata] repeated reasoning detected at {n} tokens "
                                   f"(coverage={repeat_coverage:.3f}); resuming the same output with the low-effort "
                                   "instruction (reasoning_loop_recovery)", flush=True)
+                            continue
+                        if phase_end and not cancel.is_set() and n < max_new:
+                            prompt = prompt + seg       # the answer: on from the prefix the engine holds (see the top)
                             continue
                         if (self.inkling and finish == "stop" and not close_retried and not answered and not wrap and not opens
                                 and not repeated and not looped and (stops is None or stops.hit is None) and not cancel.is_set()

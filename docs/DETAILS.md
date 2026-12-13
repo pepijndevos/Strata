@@ -626,6 +626,12 @@ applies at the next start. Network, key, MCP and program keys are not editable t
   prompt, including earlier assistant turns in it, is not counted, so the numbers or a quoted earlier answer in a new task are not
   penalised. `STRATA_PENALTY_PROMPT=1` counts the last `penalty_last_n` tokens of prompt and answer together, the old window.
   This holds for the Qwen3.8 and Qwen3.6-35B-A3B engines on CUDA, HIP, Metal and SYCL.
+- `think_temperature` (opt-in, per request): the thinking is sampled at this temperature and the answer at the request's
+  `temperature`, for example `"think_temperature": 0.93, "temperature": 0.6`. The server ends the engine's pass where the
+  thinking closes and starts the answer as a new pass on the same prefix, the way the thinking budget's wrap-up does. The
+  engine reads the thinking again from its last checkpoint (the end of the prompt): measured on an RTX 5000 with Qwen4-35B-A3B
+  IQ3_XXS, 264 thinking tokens were read again in 0.4 s, and a 35K-token prompt reads at about 1,900 tok/s. A request without
+  the field, or without thinking, is sampled exactly as before.
 - Sampling defaults, in order of precedence: the request, the web page's shared Chat settings, the config's `sampling` block,
   then the model card. Without a block, thinking requests get temperature 1.0, top_p 0.95, top_k 20, and non-thinking
   requests get 0.7, 0.8, 20 with presence_penalty 1.5 (Qwen3.6-35B-A3B uses presence_penalty 1.5 in both). Greedy is only for

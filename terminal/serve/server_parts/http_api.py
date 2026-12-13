@@ -619,7 +619,8 @@ def check_request_sampling(req) -> None:
             req["penalty_last_n"] = rl      # 0 and -1 (off / the whole context) keep the engine's default window
     for key, integer in (("temperature", False), ("top_p", False), ("min_p", False), ("presence_penalty", False),
                          ("frequency_penalty", False), ("repetition_penalty", False), ("top_k", True),
-                         ("penalty_last_n", True), ("seed", True), ("loop_passes", True), ("loop_cd_omega", False)):
+                         ("penalty_last_n", True), ("seed", True), ("loop_passes", True), ("loop_cd_omega", False),
+                         ("think_temperature", False)):
         value = (req or {}).get(key)
         if value is None:
             continue
