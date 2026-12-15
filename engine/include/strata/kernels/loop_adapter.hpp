@@ -89,10 +89,19 @@ struct LoopAdapter {
                                    ///< LoRAs on the block outputs (scale 0.25), coda LoRA delta * (after </think> ? cd_omega[l] : 1)
     std::string coda_sel = "universal";  ///< "universal" | "compact" (coda_lora.<sel>.*)
     std::vector<float> coda_cd;    ///< meta.cd_omega, one per coda layer (host copy)
+    bool delta_rms_match = false;  ///< v3: rms_match delta to ref; tanh-fold gm/gamma/delta_kappa
+    bool s_hat_rms_match = false;  ///< v3: s_hat = rms_match(ns, anchor); false: ns * rms(anchor)
+    std::vector<int> mixer_layers; ///< sparse v3 mixer layers (empty => legacy dense core)
 
     bool loaded() const { return is_loaded && num_passes >= 2; }
     int core_len() const { return core_end - core_start; }
     int extra_passes() const { return loaded() ? (num_passes - 1) : 0; }
+    bool has_mixer(int64_t layer) const {
+        if (layer < core_start || layer >= core_end) return false;
+        if (mixer_layers.empty()) return true;
+        for (int l : mixer_layers) if ((int64_t) l == layer) return true;
+        return false;
+    }
 
     /// Lookup pre-folded LoRA for `(pass, physical_layer, target)`. Returns null if absent.
     const LoopLoraPair* lora(int pass, int64_t layer, LoopTarget target) const;
@@ -286,6 +295,9 @@ void loop_lora_add_f16(const uint16_t* x_f16, int x_ld, float* y, int y_ld, int 
 ///   beta_out[t, h] = sigmoid(beta[t, h])
 void loop_gdn_ab_epilogue(const float* alpha, const float* beta, const float* dt, const float* ssm_a,
                           float* gate_out, float* beta_out, int hv, int n_tok, void* stream);
+
+/// 4-stream HC syndrome of materialized residual [n_tok, hc, n_embd] (design §1.1, range [0, hc]).
+void loop_hc_syndrome_l27(const float* h, float* syn, int n_tok, int hc, int n_embd, void* stream);
 
 /// Optional ratio-preserving LoopCD-Hidden on `[n_tok, hc_dim]` when `omega != 0.0f`.
 void loop_cd_hidden(const float* m_cur, const float* m_ref, float* R_out, float omega, int n_tok, void* stream);

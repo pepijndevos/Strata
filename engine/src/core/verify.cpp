@@ -870,6 +870,12 @@ Verifier::~Verifier() {
     if (d_spec_) cudaFree(d_spec_);
     if (router_done_) cudaFree(router_done_);
     if (tap_file_) std::fclose(tap_file_);
+#ifdef STRATA_WITH_LOOP
+    if (syn_file_) std::fclose(syn_file_);
+    if (syn_dev_) cudaFree(syn_dev_);
+    if (syn_scratch_) cudaFree(syn_scratch_);
+    if (h_syn_) cudaFreeHost(h_syn_);
+#endif
 #if !defined(STRATA_GPU_METAL)   // (on Metal tap_dev_ is the window's unified-memory buffer, not an allocation of this object)
     if (tap_dev_) cudaFree(tap_dev_);
 #endif
@@ -1023,6 +1029,18 @@ void Verifier::tap_write(int T, const int32_t* tokens, int64_t pos0) {
     }
     std::fflush(tap_file_);
 }
+
+#ifdef STRATA_WITH_LOOP
+void Verifier::syn_write(int n_keep) {
+    if (syn_file_ == nullptr) return;
+    const int np = bypass_loaded_ ? 1 : syn_passes_;
+    for (int t = 0; t < n_keep; ++t)
+        for (int p = 0; p < np; ++p)
+            std::fprintf(syn_file_, "%lld %d %d %.9g\n", (long long) (last_pos0_ + t), (int) last_tokens_[t], p,
+                         (double) h_syn_[(size_t) p * (size_t) max_t_ + (size_t) t]);
+    std::fflush(syn_file_);
+}
+#endif
 
 bool Verifier::set_logit_bias(const std::vector<float>& bias, std::string& err) {
     if (next_ && !next_->set_logit_bias(bias, err)) return false;
@@ -1257,6 +1275,20 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         std::fprintf(stderr, "strata: STRATA_TAP_FILE %s: %zu taps of %lld floats per row (layer split: gathered from every stage)\n", tap_split_path, nt_all, (long long) N);
     }
 #ifdef STRATA_WITH_LOOP
+    if (const char* sp = std::getenv("STRATA_LOOP_SYN_DUMP"); sp != nullptr && sp[0] != '\0') {
+        const size_t syn_n = (size_t) 8 * (size_t) max_t_;
+        if (cudaMalloc((void**) &syn_dev_, syn_n * sizeof(float)) != cudaSuccess ||
+            cudaMalloc((void**) &syn_scratch_, (size_t) HC * (size_t) N * sizeof(float)) != cudaSuccess ||
+            !mapped(syn_n * sizeof(float), (void**) &h_syn_, (void**) &m_syn_) ||
+            (syn_file_ = std::fopen(sp, "wb")) == nullptr) {
+            err = std::string("verify: STRATA_LOOP_SYN_DUMP init failed for ") + sp;
+            return false;
+        }
+        syn_passes_ = strata::kernels::loop_adapter().loaded() ? strata::kernels::loop_adapter().num_passes : 1;
+        std::fprintf(stderr, "strata: STRATA_LOOP_SYN_DUMP %s: L27 syndrome (%d pass%s)\n", sp, syn_passes_,
+                     syn_passes_ == 1 ? "" : "es");
+        syn_on_ = true;
+    }
     if (bal_ != nullptr) {   // set_pcie_balance: four stamp words per (step, group)
         const size_t bal_n = std::max<size_t>((size_t) g.n_layers,
                                               strata::kernels::build_loop_schedule(g.n_layers, g.qsa_interval, lb_, le_).size());
@@ -3939,6 +3971,15 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
 #endif
         }
 #ifdef STRATA_WITH_LOOP
+        if (syn_on_ && l == 27 && (!loop_on || pass < 8)) {
+            for (int t = tb; t < te; ++t) {
+                cudaMemcpyAsync(syn_scratch_, Rt(t), (size_t) HC * N * sizeof(float), cudaMemcpyDeviceToDevice, cs);
+                gr_write(syn_scratch_, bo_ + t * N, inj2_ + t * HC, gs, syn_scratch_, cs);
+                if (cvec().covers(l)) cvec_apply(syn_scratch_, l, 1, HC * N, nullptr, 0, nullptr, 0, false, cs);
+                loop_hc_syndrome_l27(syn_scratch_, syn_dev_ + (size_t) pass * (size_t) max_t_ + (size_t) t, 1,
+                                     (int) HC, (int) N, cs);
+            }
+        }
         // the model's final step: the head reads the materialized rows (a core ending at the last layer runs its
         // checkpoints and LoopCD on them first)
         if (cyc ? (cvis->head && sidx + 1 == loop_plan.size()) : (l == g.n_layers - 1 && sidx + 1 == loop_plan.size())) {
@@ -4159,6 +4200,9 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
     }
     stamp(g.n_layers, 1, 0);
     if (tap_on_ && !batch_rec_ && tap_file_ != nullptr && !tap_split_) copy_from_mapped(m_tap_, tap_dev_, (int64_t) T * (int64_t) tap_layers_.size() * N, cs);
+#ifdef STRATA_WITH_LOOP
+    if (syn_on_ && !batch_rec_) copy_from_mapped(m_syn_, syn_dev_, (int64_t) 8 * (int64_t) max_t_, cs);
+#endif
     return true;
 }
 
@@ -6008,6 +6052,7 @@ bool Verifier::commit(int n_keep, std::string& err) {
             ss_->ple_prev[1] = last_tokens_[t];
         }
 #ifdef STRATA_WITH_LOOP
+    if (syn_on_ && !batch_rec_) syn_write(n_keep);
     if (h_cd_omega_ != nullptr) {
         const auto& la = strata::kernels::loop_adapter();
         loop_cd_in_thinking_ = strata::kernels::loop_think_state_after(

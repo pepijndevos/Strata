@@ -73,6 +73,10 @@ void loop_gdn_ab_epilogue(const float*, const float*, const float*, const float*
     throw std::runtime_error("loop_gdn_ab_epilogue: --loop-adapter is only supported on CUDA/HIP builds");
 }
 
+void loop_hc_syndrome_l27(const float*, float*, int, int, int, void*) {
+    throw std::runtime_error("loop_hc_syndrome_l27: --loop-adapter is only supported on CUDA/HIP builds");
+}
+
 void loop_cd_hidden(const float*, const float*, float*, float, int, void*) {
     throw std::runtime_error("loop_cd_hidden: --loop-adapter is only supported on CUDA/HIP builds");
 }
