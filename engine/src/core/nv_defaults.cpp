@@ -339,7 +339,7 @@ std::vector<std::pair<std::string, std::string>> nv_default_env(int major, int m
             {"STRATA_DQ_FAST", "1"},
             {"STRATA_Q8_V70", "1"},
             {"STRATA_HMMA_GROUPED", "1"},
-            // The sm_86 table's decode switches (without QFUSE) and EXP_MODE=8. Quadro RTX 5000, Qwen4-35B-A3B
+            // The sm_86 table's decode switches without QFUSE and SMALL_UNR. Quadro RTX 5000, Qwen4-35B-A3B
             // GSQ-RCO-IQ3_XXS, q4_lite, int8 K/V, MTP spec 4, sampled agent turns: 114-124 -> 148-155 tok/s at 8K and
             // 109-110 -> 134-136 at 64K; prefill unchanged. Not bitwise: EXP_MODE=8 and B6_MMVQ_ROWS change the greedy
             // text (top-64 KL 0.0017 against the table without them); the other 13 are bitwise.
