@@ -294,7 +294,8 @@ int main() {
         CHECK(!sm75_tensor_core_card(nullptr));
         CHECK(!sm75_tensor_core_card(""));
         const auto t75 = nv_default_env(7, 5, false, 0, 0, true);
-        CHECK(t75.size() == 6);
+        CHECK(t75.size() == 21);
+        CHECK(!find(t75, "STRATA_QFUSE"));   // changes the text on Turing and gave no decode there
         CHECK(find(t75, "STRATA_BF16_TC") && *find(t75, "STRATA_BF16_TC") == "1");
         CHECK(find(t75, "STRATA_SELECT_SIMT") && *find(t75, "STRATA_SELECT_SIMT") == "1");
         CHECK(find(t75, "STRATA_PA_V2T") && *find(t75, "STRATA_PA_V2T") == "1");
